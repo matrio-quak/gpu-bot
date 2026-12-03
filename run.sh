@@ -24,11 +24,14 @@ EOF
 fi
 
 . ./.env
+export BOT_LOOP=1
 termux-wake-lock 2>/dev/null
 echo "Бот запущен. Не закрывай Termux. Остановить: Ctrl+C"
 while true; do
   git pull -q 2>/dev/null
+  START=$(date +%s)
   python olx_gpu_bot.py
-  echo "Жду 10 минут... ($(date +%H:%M))"
-  sleep 600
+  # если бот упал сразу — подождать минуту, чтобы не крутиться впустую
+  [ $(( $(date +%s) - START )) -lt 60 ] && sleep 60
+  echo "Новый цикл... ($(date +%H:%M))"
 done
