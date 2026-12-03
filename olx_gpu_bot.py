@@ -15,6 +15,7 @@ import re
 import statistics
 import sys
 import time
+from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +32,7 @@ CITY = os.environ.get("CITY", "kyiv").strip().lower()       # kyiv / all
 USD_RATE = float(os.environ.get("USD_RATE", "42"))          # если цена в $
 PAGES = int(os.environ.get("PAGES", "2"))                   # страниц по 40 на модель
 MAX_ALERTS = int(os.environ.get("MAX_ALERTS", "10"))        # макс. сообщений за запуск
+MAX_AGE_DAYS = int(os.environ.get("MAX_AGE_DAYS", "30"))    # старше — не присылать
 STATE_FILE = os.environ.get("STATE_FILE", "state.json")
 
 API = "https://www.olx.ua/api/v1/offers/"
@@ -90,7 +92,10 @@ MODELS = [
 # "без артефактов" или "в майнинге не работала" не должны отсекать хорошие карты.
 DESC_JUNK = re.compile(
     r"на\s*запчаст|донор|під\s*ремонт|под\s*ремонт|нерабоч|неробоч|"
-    r"тільки\s*коробк|лише\s*коробк|только\s*коробк",
+    r"тільки\s*коробк|лише\s*коробк|только\s*коробк|"
+    r"бракован|(?<!без )дефект|(?<!без )нюанс|глюч|"
+    r"(бува|быва|виника|возника|появ|з.являю)\w*\s*(графічні\s*|графические\s*)?артефакт|(є|есть)\s*артефакт|"
+    r"відвал|отвал|не\s*робоч|не\s*рабоч|не\s*працю(є|ет)|не\s*работает|не\s*стартує|не\s*запуска",
     re.IGNORECASE,
 )
 
@@ -268,6 +273,8 @@ def format_deal(d):
         f"📍 {esc(d['city'])}" + (f" · {esc(d['state'])}" if d["state"] else ""),
         f"📝 {esc(d['title'])}",
     ]
+    if d.get("age") is not None:
+        lines.insert(4, "📅 " + ("опубликовано сегодня" if d["age"] == 0 else f"висит {d['age']} дн."))
     if warn:
         lines.append("")
         lines.extend(warn)
@@ -307,6 +314,14 @@ def fetch_model(query):
             break
         time.sleep(1.0)
     return offers
+
+
+def age_days(offer):
+    try:
+        t = datetime.fromisoformat(offer.get("created_time"))
+        return (datetime.now(timezone.utc) - t).days
+    except Exception:
+        return None
 
 
 def get_state_label(offer):
@@ -386,6 +401,9 @@ def run():
             continue
         if price > MAX_PRICE or model not in medians:
             continue
+        age = age_days(o)
+        if age is not None and age > MAX_AGE_DAYS:  # месяцами не продаётся — цена не выгодная
+            continue
         median = medians[model]
         discount = (1 - price / median) * 100
         resale = median * 0.95  # продаём чуть ниже рынка, чтобы ушло быстро
@@ -410,6 +428,7 @@ def run():
             "fake580": model == "rx580" and bool(FAKE_580.search(text)),
             "business": bool(o.get("business")),
             "guarantee": bool(GUARANTEE.search(text)) and not NO_GUARANTEE.search(text),
+            "age": age,
         })
 
     # сначала объявления с гарантией/проверкой, внутри — по прибыли
