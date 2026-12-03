@@ -116,6 +116,17 @@ NO_MINING = re.compile(
     re.IGNORECASE,
 )
 FAKE_580 = re.compile(r"2048", re.IGNORECASE)
+# Продавец предлагает гарантию, возврат или проверку
+GUARANTEE = re.compile(
+    r"гарант|можна\s*перевір|можно\s*провер|перевірк|проверк|повернен|возврат|"
+    r"обмін\s*протягом|обмен\s*в\s*течени|\b(7|14|30)\s*(дн|день|днів)",
+    re.IGNORECASE,
+)
+NO_GUARANTEE = re.compile(
+    r"без\s*(гарант|перевір|проверк|повернен|возврат)|гарантії\s*нема|гарантии\s*нет|"
+    r"повернення\s*не|возврата\s*нет",
+    re.IGNORECASE,
+)
 
 # ---------------------------------------------------------------- утилиты
 
@@ -240,6 +251,8 @@ def money(x):
 
 def format_deal(d):
     warn = []
+    if d["guarantee"]:
+        warn.append("✅ Продавец пишет про гарантию/проверку — уточни условия")
     if d["price"] < d["median"] * 0.6:
         warn.append("⚠️ Сильно дешевле рынка — проверь особенно внимательно (возможен развод)")
     if d["mining"]:
@@ -249,7 +262,7 @@ def format_deal(d):
     if d["business"]:
         warn.append("🏪 Продавец — магазин/бизнес")
     lines = [
-        f"🔥 <b>{esc(d['model_name'])}</b> — <b>{money(d['price'])} грн</b>",
+        ("✅ " if d["guarantee"] else "🔥 ") + f"<b>{esc(d['model_name'])}</b> — <b>{money(d['price'])} грн</b>",
         f"📉 Рынок ≈ {money(d['median'])} грн, дешевле на {d['discount']:.0f}%",
         f"💰 Можно продать ≈ {money(d['resale'])} грн → прибыль ≈ {money(d['profit'])} грн",
         f"📍 {esc(d['city'])}" + (f" · {esc(d['state'])}" if d["state"] else ""),
@@ -396,9 +409,11 @@ def run():
             "mining": bool(MINING.search(text)) and not NO_MINING.search(text),
             "fake580": model == "rx580" and bool(FAKE_580.search(text)),
             "business": bool(o.get("business")),
+            "guarantee": bool(GUARANTEE.search(text)) and not NO_GUARANTEE.search(text),
         })
 
-    deals.sort(key=lambda d: d["profit"], reverse=True)
+    # сначала объявления с гарантией/проверкой, внутри — по прибыли
+    deals.sort(key=lambda d: (d["guarantee"], d["profit"]), reverse=True)
     log(f"\nНайдено выгодных: {len(deals)}")
 
     sent = 0
