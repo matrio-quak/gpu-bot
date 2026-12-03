@@ -225,25 +225,48 @@ MODEL_NAME = {m[0]: m[1] for m in MODELS}
 
 # ---------------------------------------------------------------- Telegram
 
+CYCLE_SECONDS = int(os.environ.get("CYCLE_SECONDS", "600"))  # как часто проверять OLX
+REPORT_HOUR = int(os.environ.get("REPORT_HOUR", "21"))        # ежедневный отчёт после этого часа
+
+DEFAULTS = {
+    "budget": MAX_PRICE,
+    "city": CITY,
+    "discount": MIN_DISCOUNT,
+    "profit": MIN_PROFIT,
+    "paused": False,
+}
+
+
+def cfg(st, key):
+    return st.setdefault("settings", {}).get(key, DEFAULTS[key])
+
+
+def tg_api(method, params=None, timeout=30):
+    if not TG_TOKEN:
+        return None
+    data = urllib.parse.urlencode(params or {}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TG_TOKEN}/{method}", data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        log("Ошибка Telegram:", e.code, e.read().decode(errors="ignore")[:300])
+    except Exception as e:  # noqa
+        log("Ошибка сети Telegram:", e)
+    return None
+
 
 def tg_send(text):
     if not TG_TOKEN or not TG_CHAT_ID:
         log("[telegram не настроен]\n" + text + "\n")
         return True
-    data = urllib.parse.urlencode({
+    r = tg_api("sendMessage", {
         "chat_id": TG_CHAT_ID,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": "false",
-    }).encode()
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=data)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read()).get("ok", False)
-    except urllib.error.HTTPError as e:
-        log("Ошибка Telegram:", e.code, e.read().decode(errors="ignore")[:300])
-        return False
+    })
+    return bool(r and r.get("ok"))
 
 
 def esc(s):
@@ -252,6 +275,40 @@ def esc(s):
 
 def money(x):
     return f"{x:,.0f}".replace(",", " ")
+
+
+def offer_price(price):
+    """Цена для торга: ~8% ниже, округлённая вниз до 100 грн."""
+    return int(price * 0.92 // 100 * 100)
+
+
+def seller_message(d):
+    how = "заберу при зустрічі в Києві або оформлю OLX Доставку" if d["kyiv"] else "оформлю OLX Доставку"
+    return (
+        "Добрий день! Відеокарта ще актуальна?\n"
+        "Можете показати по відеодзвінку в Telegram/Viber роботу в ПК: "
+        "GPU-Z, FurMark 5–10 хв і серійний номер на карті?\n"
+        f"Якщо все ок — {how} за {money(offer_price(d['price']))} грн. Дякую!"
+    )
+
+
+def seller_info(offer):
+    """Данные о продавце: имя, дата регистрации, сколько у него объявлений."""
+    u = offer.get("user") or {}
+    info = {"name": u.get("company_name") or u.get("name") or "", "days": None, "year": None, "ads": None}
+    try:
+        t = datetime.fromisoformat(u.get("created"))
+        info["days"] = (datetime.now(timezone.utc) - t).days
+        info["year"] = t.year
+    except Exception:
+        pass
+    if u.get("id"):
+        try:
+            r = http_get_json(API, {"user_id": u["id"], "limit": 1})
+            info["ads"] = (r.get("metadata") or {}).get("total_elements")
+        except Exception:
+            pass
+    return info
 
 
 def format_deal(d):
@@ -266,24 +323,41 @@ def format_deal(d):
         warn.append("⚠️ Похоже на урезанную RX 580 2048SP — продаётся дешевле")
     if d["business"]:
         warn.append("🏪 Продавец — магазин/бизнес")
+    s = d.get("seller") or {}
+    if s.get("days") is not None and s["days"] < 60:
+        warn.append(f"🚩 Новый аккаунт продавца ({s['days']} дн.) — частый признак развода!")
+    if s.get("ads") and s["ads"] > 30 and not d["business"]:
+        warn.append(f"ℹ️ У продавца {s['ads']} объявлений — скорее всего перекупщик")
+
     lines = [
         ("✅ " if d["guarantee"] else "🔥 ") + f"<b>{esc(d['model_name'])}</b> — <b>{money(d['price'])} грн</b>",
         f"📉 Рынок ≈ {money(d['median'])} грн, дешевле на {d['discount']:.0f}%",
         f"💰 Можно продать ≈ {money(d['resale'])} грн → прибыль ≈ {money(d['profit'])} грн",
         f"📍 {esc(d['city'])}" + (f" · {esc(d['state'])}" if d["state"] else ""),
-        f"📝 {esc(d['title'])}",
     ]
     if d.get("age") is not None:
-        lines.insert(4, "📅 " + ("опубликовано сегодня" if d["age"] == 0 else f"висит {d['age']} дн."))
+        lines.append("📅 " + ("опубликовано сегодня" if d["age"] == 0 else f"висит {d['age']} дн."))
+    if s.get("name") or s.get("year"):
+        who = esc(s.get("name") or "продавец")
+        extra = []
+        if s.get("year"):
+            extra.append(f"на OLX с {s['year']} г.")
+        if s.get("ads") is not None:
+            extra.append(f"объявлений: {s['ads']}")
+        lines.append(f"👤 {who}" + (" — " + ", ".join(extra) if extra else ""))
+    lines.append(f"📝 {esc(d['title'])}")
     if warn:
         lines.append("")
         lines.extend(warn)
     lines.append("")
     lines.append(f'<a href="{d["url"]}">Открыть объявление</a>')
+    lines.append("")
+    lines.append("✉️ Сообщение продавцу (нажми, чтобы скопировать):")
+    lines.append(f"<pre>{esc(seller_message(d))}</pre>")
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- основное
+# ---------------------------------------------------------------- поиск на OLX
 
 
 def fetch_model(query):
@@ -338,11 +412,33 @@ def is_videocard(offer):
     return True
 
 
-def run():
-    st = load_state()
+def today_stats(st):
+    today = datetime.now().strftime("%Y-%m-%d")
+    s = st.get("stats") or {}
+    if s.get("date") != today:
+        s = {"date": today, "checks": 0, "offers": 0, "deals": 0, "errors": 0}
+        st["stats"] = s
+    return s
+
+
+def compute_medians(st):
+    medians = {}
+    for model, prices in st["market"].items():
+        vals = sorted(prices.values())
+        if len(vals) >= 6:
+            # убираем выбросы: опт/наборы (слишком дорого) и разводы/запчасти (слишком дёшево)
+            mid = statistics.median(vals)
+            core = [v for v in vals if mid * 0.5 <= v <= mid * 1.6]
+            if len(core) >= 5:
+                medians[model] = statistics.median(core)
+    return medians
+
+
+def run_cycle(st):
     if st.get("v") != 2:  # старая статистика была засорена ПК и аксессуарами
         st["market"] = {}
         st["v"] = 2
+    stats = today_stats(st)
     all_offers = {}
     ok_requests = 0
 
@@ -356,9 +452,24 @@ def run():
                 all_offers[str(o["id"])] = o
         time.sleep(1.0)
 
+    st["last_check"] = time.time()
     if ok_requests == 0:
         log("OLX не ответил ни на один запрос. Возможно, блокирует сервер.")
+        stats["errors"] += 1
+        if time.time() - st.get("last_error_alert", 0) > 3 * 3600:
+            tg_send("⚠️ OLX сейчас не отвечает боту (нет интернета или блокировка). "
+                    "Попробую снова через 10 минут.")
+            st["last_error_alert"] = time.time()
+        save_state(st)
         return 1
+
+    stats["checks"] += 1
+    stats["offers"] += len(all_offers)
+
+    budget = cfg(st, "budget")
+    city = cfg(st, "city")
+    min_discount = cfg(st, "discount")
+    min_profit = cfg(st, "profit")
 
     # 1) раскладываем по моделям и обновляем рыночные цены
     candidates = []
@@ -378,16 +489,7 @@ def run():
         candidates.append((oid, o, model, price, text))
 
     # 2) медиана по каждой модели
-    medians = {}
-    for model, prices in st["market"].items():
-        vals = sorted(prices.values())
-        if len(vals) >= 6:
-            # убираем выбросы: опт/наборы (слишком дорого) и разводы/запчасти (слишком дёшево)
-            mid = statistics.median(vals)
-            core = [v for v in vals if mid * 0.5 <= v <= mid * 1.6]
-            if len(core) >= 5:
-                medians[model] = statistics.median(core)
-
+    medians = compute_medians(st)
     log("\nРыночные цены:")
     for m in sorted(medians, key=lambda k: medians[k]):
         log(f"  {MODEL_NAME.get(m, m):16} ≈ {medians[m]:>7.0f} грн  ({len(st['market'][m])} объявл.)")
@@ -397,9 +499,10 @@ def run():
     for oid, o, model, price, text in candidates:
         if oid in st["seen"]:
             continue
-        if CITY == "kyiv" and not is_kyiv(o):
+        kyiv = is_kyiv(o)
+        if city == "kyiv" and not kyiv:
             continue
-        if price > MAX_PRICE or model not in medians:
+        if price > budget or model not in medians:
             continue
         age = age_days(o)
         if age is not None and age > MAX_AGE_DAYS:  # месяцами не продаётся — цена не выгодная
@@ -408,18 +511,20 @@ def run():
         discount = (1 - price / median) * 100
         resale = median * 0.95  # продаём чуть ниже рынка, чтобы ушло быстро
         profit = resale - price
-        if discount < MIN_DISCOUNT or profit < MIN_PROFIT:
+        if discount < min_discount or profit < min_profit:
             continue
         if price < median * 0.45:  # в 2+ раза дешевле рынка — почти всегда развод или нерабочая
             continue
         deals.append({
             "id": oid,
+            "offer": o,
             "model_name": MODEL_NAME[model],
             "price": price,
             "median": median,
             "discount": discount,
             "resale": resale,
             "profit": profit,
+            "kyiv": kyiv,
             "city": city_name(o),
             "state": get_state_label(o),
             "title": o.get("title") or "",
@@ -439,15 +544,171 @@ def run():
     for d in deals:
         if sent >= MAX_ALERTS:
             break
+        d["seller"] = seller_info(d["offer"])
         if tg_send(format_deal(d)):
             st["seen"][d["id"]] = time.time()
             sent += 1
             time.sleep(0.5)
 
+    stats["deals"] += sent
     save_state(st)
     log(f"Отправлено в Telegram: {sent}")
     return 0
 
 
+# ---------------------------------------------------------------- команды в Telegram
+
+HELP = (
+    "🤖 <b>Команды бота</b>\n"
+    "/status — работает ли бот, настройки и статистика за сегодня\n"
+    "/prices — текущие рыночные цены по моделям\n"
+    "/check — проверить OLX прямо сейчас\n"
+    "/pause — приостановить поиск\n"
+    "/resume — возобновить поиск\n"
+    "/budget 6000 — максимальная цена карты\n"
+    "/city kyiv или /city all — только Киев или вся Украина\n"
+    "/discount 15 — на сколько % дешевле рынка\n"
+    "/profit 700 — минимальная прибыль, грн"
+)
+
+COMMANDS = [
+    ("status", "Статус и статистика"),
+    ("prices", "Рыночные цены"),
+    ("check", "Проверить OLX сейчас"),
+    ("pause", "Пауза"),
+    ("resume", "Возобновить"),
+    ("budget", "Макс. цена: /budget 6000"),
+    ("city", "Город: /city kyiv или all"),
+    ("discount", "Скидка от рынка, %"),
+    ("profit", "Мин. прибыль, грн"),
+    ("help", "Помощь"),
+]
+
+
+def status_text(st):
+    s = today_stats(st)
+    last = st.get("last_check")
+    last_s = datetime.fromtimestamp(last).strftime("%H:%M") if last else "ещё не было"
+    city = "Киев" if cfg(st, "city") == "kyiv" else "вся Украина"
+    state = "⏸ на паузе" if cfg(st, "paused") else "🟢 работает"
+    return (
+        f"{state}\n"
+        f"Последняя проверка OLX: {last_s}\n\n"
+        f"<b>Сегодня:</b> проверок {s['checks']}, просмотрено объявлений {s['offers']}, "
+        f"отправлено сделок {s['deals']}" + (f", ошибок OLX {s['errors']}" if s.get("errors") else "") + "\n\n"
+        f"<b>Настройки:</b> до {money(cfg(st, 'budget'))} грн · {city} · "
+        f"дешевле рынка на {cfg(st, 'discount'):g}%+ · прибыль от {money(cfg(st, 'profit'))} грн"
+    )
+
+
+def prices_text(st):
+    med = compute_medians(st)
+    if not med:
+        return "Пока нет данных о ценах — дождись первой проверки."
+    rows = [f"{MODEL_NAME.get(m, m)} — {money(med[m])} грн" for m in sorted(med, key=lambda k: med[k])]
+    return "📊 <b>Рыночные цены (медиана по Украине)</b>\n" + "\n".join(rows)
+
+
+def set_number(st, key, arg, lo, hi, label):
+    try:
+        v = float(arg.replace(" ", ""))
+    except ValueError:
+        return f"Нужно число, например: /{key} {int(DEFAULTS[key])}"
+    if not lo <= v <= hi:
+        return f"Значение должно быть от {lo} до {hi}."
+    st["settings"][key] = int(v) if key != "discount" else v
+    return f"✅ {label}: {money(v) if key != 'discount' else f'{v:g}%'}"
+
+
+def handle_command(st, text):
+    st.setdefault("settings", {})
+    parts = text.strip().split(maxsplit=1)
+    cmd = parts[0].split("@")[0].lower().lstrip("/")
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if cmd in ("start", "help"):
+        return HELP
+    if cmd == "status":
+        return status_text(st)
+    if cmd == "prices":
+        return prices_text(st)
+    if cmd == "pause":
+        st["settings"]["paused"] = True
+        return "⏸ Поиск на паузе. Включить: /resume"
+    if cmd == "resume":
+        st["settings"]["paused"] = False
+        st["force_check"] = True
+        return "▶️ Поиск снова работает, сейчас проверю OLX."
+    if cmd == "check":
+        st["force_check"] = True
+        return "🔎 Проверяю OLX, это займёт 1–2 минуты..."
+    if cmd == "budget":
+        return set_number(st, "budget", arg, 1000, 100000, "Максимальная цена")
+    if cmd == "discount":
+        return set_number(st, "discount", arg, 5, 60, "Дешевле рынка минимум на")
+    if cmd == "profit":
+        return set_number(st, "profit", arg, 0, 50000, "Минимальная прибыль, грн")
+    if cmd == "city":
+        a = arg.lower()
+        if a in ("kyiv", "kiev", "киев", "київ"):
+            st["settings"]["city"] = "kyiv"
+            return "✅ Ищу только в Киеве."
+        if a in ("all", "все", "вся", "україна", "украина"):
+            st["settings"]["city"] = "all"
+            return "✅ Ищу по всей Украине (покупка через OLX Доставку)."
+        return "Напиши /city kyiv или /city all"
+    return "Не знаю такую команду. Список: /help"
+
+
+def poll_commands(st, timeout):
+    if not TG_TOKEN:
+        time.sleep(timeout)
+        return
+    r = tg_api("getUpdates", {"offset": st.get("tg_offset", 0), "timeout": int(timeout)},
+               timeout=timeout + 15)
+    if not r or not r.get("ok"):
+        time.sleep(5)
+        return
+    for upd in r.get("result", []):
+        st["tg_offset"] = upd["update_id"] + 1
+        msg = upd.get("message") or {}
+        if str((msg.get("chat") or {}).get("id")) != str(TG_CHAT_ID):
+            continue  # чужие сообщения игнорируем
+        text = msg.get("text") or ""
+        if text.startswith("/"):
+            tg_send(handle_command(st, text))
+        save_state(st)
+
+
+def maybe_daily_report(st):
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    if now.hour >= REPORT_HOUR and st.get("last_report") != today:
+        tg_send("🌙 <b>Ежедневный отчёт</b>\n" + status_text(st))
+        st["last_report"] = today
+        save_state(st)
+
+
+def main():
+    st = load_state()
+    if st.get("commands_v") != 1 and TG_TOKEN:
+        tg_api("setMyCommands", {"commands": json.dumps(
+            [{"command": c, "description": d} for c, d in COMMANDS], ensure_ascii=False)})
+        st["commands_v"] = 1
+    # BOT_LOOP=1 ставит run.sh: процесс сам держит 10-минутный цикл и отвечает на команды.
+    loop = os.environ.get("BOT_LOOP") == "1"
+    deadline = time.time() + (CYCLE_SECONDS if loop else 60)
+    if not cfg(st, "paused"):
+        run_cycle(st)
+    else:
+        log("Поиск на паузе (/resume в Telegram)")
+    maybe_daily_report(st)
+    while time.time() < deadline - 3:
+        poll_commands(st, min(25, max(1, deadline - time.time())))
+        if st.pop("force_check", False) and not cfg(st, "paused"):
+            run_cycle(st)
+    save_state(st)
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(main())
