@@ -21,6 +21,10 @@ try:
     import germany  # поиск в Германии (Kleinanzeigen, Нюрнберг)
 except Exception:  # noqa
     germany = None
+try:
+    import iphones  # айфоны на OLX
+except Exception:  # noqa
+    iphones = None
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -239,6 +243,8 @@ DEFAULTS = {
     "discount": MIN_DISCOUNT,
     "profit": MIN_PROFIT,
     "paused": False,
+    "iphone": True,    # искать айфоны
+    "i_budget": 15000, # макс. цена айфона, грн
     "de": True,        # искать в Германии
     "de_ship": 20,     # доставка Германия -> Украина, €
     "de_fee": 0,       # оплата знакомому за одну вещь, €
@@ -560,6 +566,11 @@ def run_cycle(st):
             sent += 1
             time.sleep(0.5)
 
+    if iphones and cfg(st, "iphone"):
+        try:
+            sent += iphones.run(sys.modules[__name__], st) or 0
+        except Exception as e:  # noqa
+            log("Ошибка модуля айфонов:", e)
     stats["deals"] += sent
     if germany and cfg(st, "de"):
         try:
@@ -584,6 +595,10 @@ HELP = (
     "/city kyiv или /city all — только Киев или вся Украина\n"
     "/discount 15 — на сколько % дешевле рынка\n"
     "/profit 700 — минимальная прибыль, грн\n\n"
+    "📱 <b>Айфоны</b>\n"
+    "/iphone on или /iphone off — включить/выключить\n"
+    "/ibudget 15000 — максимальная цена айфона\n"
+    "/iprices — рыночные цены по моделям и памяти\n\n"
     "🇩🇪 <b>Германия (Нюрнберг)</b>\n"
     "/de on или /de off — включить/выключить\n"
     "/deprices — цены на OLX для товаров из Германии\n"
@@ -603,6 +618,8 @@ COMMANDS = [
     ("city", "Город: /city kyiv или all"),
     ("discount", "Скидка от рынка, %"),
     ("profit", "Мин. прибыль, грн"),
+    ("iphone", "Айфоны: /iphone on или off"),
+    ("iprices", "Цены на айфоны"),
     ("de", "Германия: /de on или off"),
     ("deprices", "Цены для Германии"),
     ("help", "Помощь"),
@@ -622,6 +639,7 @@ def status_text(st):
         f"отправлено сделок {s['deals']}" + (f", ошибок OLX {s['errors']}" if s.get("errors") else "") + "\n\n"
         f"<b>Настройки:</b> до {money(cfg(st, 'budget'))} грн · {city} · "
         f"дешевле рынка на {cfg(st, 'discount'):g}%+ · прибыль от {money(cfg(st, 'profit'))} грн\n"
+        f"<b>Айфоны:</b> " + (f"до {money(cfg(st, 'i_budget'))} грн" if cfg(st, "iphone") else "выключены") + "\n"
         f"<b>Германия:</b> " + ("включена" if cfg(st, "de") else "выключена") +
         f" · доставка {cfg(st, 'de_ship'):g} € · знакомому {cfg(st, 'de_fee'):g} € · "
         f"прибыль от {money(cfg(st, 'de_profit'))} грн · помощников: {len(st.get('friends', {}))}"
@@ -691,6 +709,18 @@ def handle_command(st, text):
             st["settings"]["de"] = False
             return "🇩🇪 Поиск в Германии выключен."
         return "Напиши /de on или /de off"
+    if cmd == "iphone":
+        if arg.lower() in ("on", "вкл", "1"):
+            st["settings"]["iphone"] = True
+            return "📱 Поиск айфонов включён."
+        if arg.lower() in ("off", "выкл", "0"):
+            st["settings"]["iphone"] = False
+            return "📱 Поиск айфонов выключен."
+        return "Напиши /iphone on или /iphone off"
+    if cmd == "ibudget":
+        return set_number(st, "i_budget", arg, 2000, 100000, "Максимальная цена айфона")
+    if cmd == "iprices":
+        return iphones.prices_text(sys.modules[__name__], st) if iphones else "Модуль айфонов не найден."
     if cmd == "deprices":
         return germany.prices_text(sys.modules[__name__], st) if germany else "Модуль Германии не найден."
     if cmd == "deship":
@@ -759,10 +789,10 @@ def maybe_daily_report(st):
 
 def main():
     st = load_state()
-    if st.get("commands_v") != 2 and TG_TOKEN:
+    if st.get("commands_v") != 3 and TG_TOKEN:
         tg_api("setMyCommands", {"commands": json.dumps(
             [{"command": c, "description": d} for c, d in COMMANDS], ensure_ascii=False)})
-        st["commands_v"] = 2
+        st["commands_v"] = 3
     # BOT_LOOP=1 ставит run.sh: процесс сам держит 10-минутный цикл и отвечает на команды.
     loop = os.environ.get("BOT_LOOP") == "1"
     deadline = time.time() + (CYCLE_SECONDS if loop else 60)
