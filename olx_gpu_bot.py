@@ -16,6 +16,11 @@ import statistics
 import sys
 import time
 from datetime import datetime, timezone
+
+try:
+    import germany  # поиск в Германии (Kleinanzeigen, Нюрнберг)
+except Exception:  # noqa
+    germany = None
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -234,6 +239,10 @@ DEFAULTS = {
     "discount": MIN_DISCOUNT,
     "profit": MIN_PROFIT,
     "paused": False,
+    "de": True,        # искать в Германии
+    "de_ship": 20,     # доставка Германия -> Украина, €
+    "de_fee": 0,       # оплата знакомому за одну вещь, €
+    "de_profit": 1500, # мин. прибыль для находок из Германии, грн
 }
 
 
@@ -552,6 +561,11 @@ def run_cycle(st):
             time.sleep(0.5)
 
     stats["deals"] += sent
+    if germany and cfg(st, "de"):
+        try:
+            germany.run(sys.modules[__name__], st)
+        except Exception as e:  # noqa
+            log("Ошибка модуля Германии:", e)
     save_state(st)
     log(f"Отправлено в Telegram: {sent}")
     return 0
@@ -569,7 +583,14 @@ HELP = (
     "/budget 6000 — максимальная цена карты\n"
     "/city kyiv или /city all — только Киев или вся Украина\n"
     "/discount 15 — на сколько % дешевле рынка\n"
-    "/profit 700 — минимальная прибыль, грн"
+    "/profit 700 — минимальная прибыль, грн\n\n"
+    "🇩🇪 <b>Германия (Нюрнберг)</b>\n"
+    "/de on или /de off — включить/выключить\n"
+    "/deprices — цены на OLX для товаров из Германии\n"
+    "/deship 20 — доставка в Украину, €\n"
+    "/defee 10 — оплата знакомому за вещь, €\n"
+    "/deprofit 1500 — мин. прибыль, грн\n"
+    "/addfriend ID и /delfriend ID — кому ещё слать находки из Германии"
 )
 
 COMMANDS = [
@@ -582,6 +603,8 @@ COMMANDS = [
     ("city", "Город: /city kyiv или all"),
     ("discount", "Скидка от рынка, %"),
     ("profit", "Мин. прибыль, грн"),
+    ("de", "Германия: /de on или off"),
+    ("deprices", "Цены для Германии"),
     ("help", "Помощь"),
 ]
 
@@ -598,7 +621,10 @@ def status_text(st):
         f"<b>Сегодня:</b> проверок {s['checks']}, просмотрено объявлений {s['offers']}, "
         f"отправлено сделок {s['deals']}" + (f", ошибок OLX {s['errors']}" if s.get("errors") else "") + "\n\n"
         f"<b>Настройки:</b> до {money(cfg(st, 'budget'))} грн · {city} · "
-        f"дешевле рынка на {cfg(st, 'discount'):g}%+ · прибыль от {money(cfg(st, 'profit'))} грн"
+        f"дешевле рынка на {cfg(st, 'discount'):g}%+ · прибыль от {money(cfg(st, 'profit'))} грн\n"
+        f"<b>Германия:</b> " + ("включена" if cfg(st, "de") else "выключена") +
+        f" · доставка {cfg(st, 'de_ship'):g} € · знакомому {cfg(st, 'de_fee'):g} € · "
+        f"прибыль от {money(cfg(st, 'de_profit'))} грн · помощников: {len(st.get('friends', {}))}"
     )
 
 
@@ -657,6 +683,34 @@ def handle_command(st, text):
             st["settings"]["city"] = "all"
             return "✅ Ищу по всей Украине (покупка через OLX Доставку)."
         return "Напиши /city kyiv или /city all"
+    if cmd == "de":
+        if arg.lower() in ("on", "вкл", "1"):
+            st["settings"]["de"] = True
+            return "🇩🇪 Поиск в Германии включён."
+        if arg.lower() in ("off", "выкл", "0"):
+            st["settings"]["de"] = False
+            return "🇩🇪 Поиск в Германии выключен."
+        return "Напиши /de on или /de off"
+    if cmd == "deprices":
+        return germany.prices_text(sys.modules[__name__], st) if germany else "Модуль Германии не найден."
+    if cmd == "deship":
+        return set_number(st, "de_ship", arg, 0, 200, "Доставка в Украину, €")
+    if cmd == "defee":
+        return set_number(st, "de_fee", arg, 0, 500, "Оплата знакомому, €")
+    if cmd == "deprofit":
+        return set_number(st, "de_profit", arg, 0, 100000, "Мин. прибыль из Германии, грн")
+    if cmd in ("addfriend", "delfriend"):
+        fid = arg.strip()
+        if not fid.lstrip("-").isdigit():
+            return f"Напиши /{cmd} и ID, например: /{cmd} 123456789"
+        friends = st.setdefault("friends", {})
+        if cmd == "addfriend":
+            friends[fid] = time.time()
+            tg_api("sendMessage", {"chat_id": fid, "text":
+                   "✅ Тебя добавили: сюда будут приходить выгодные объявления из Германии (Нюрнберг и до 30 км)."})
+            return f"✅ {fid} будет получать находки из Германии."
+        friends.pop(fid, None)
+        return f"Убрал {fid} из рассылки."
     return "Не знаю такую команду. Список: /help"
 
 
@@ -672,8 +726,22 @@ def poll_commands(st, timeout):
     for upd in r.get("result", []):
         st["tg_offset"] = upd["update_id"] + 1
         msg = upd.get("message") or {}
-        if str((msg.get("chat") or {}).get("id")) != str(TG_CHAT_ID):
-            continue  # чужие сообщения игнорируем
+        chat = msg.get("chat") or {}
+        cid = str(chat.get("id"))
+        if cid != str(TG_CHAT_ID):
+            # чужой человек: если это знакомый, сообщаем владельцу, как его добавить
+            if cid in st.get("friends", {}):
+                tg_api("sendMessage", {"chat_id": cid, "text":
+                       "Я присылаю сюда выгодные объявления из Германии. Настройки меняет владелец бота."})
+            elif cid not in st.setdefault("friend_requests", {}):
+                st["friend_requests"][cid] = time.time()
+                who = " ".join(x for x in [chat.get("first_name"), chat.get("last_name")] if x)
+                if chat.get("username"):
+                    who += f" (@{chat['username']})"
+                tg_send(f"👋 Боту написал {esc(who) or 'кто-то'}, ID <code>{cid}</code>.\n"
+                        f"Если это твой знакомый из Германии, отправь:\n<code>/addfriend {cid}</code>")
+            save_state(st)
+            continue
         text = msg.get("text") or ""
         if text.startswith("/"):
             tg_send(handle_command(st, text))
@@ -691,10 +759,10 @@ def maybe_daily_report(st):
 
 def main():
     st = load_state()
-    if st.get("commands_v") != 1 and TG_TOKEN:
+    if st.get("commands_v") != 2 and TG_TOKEN:
         tg_api("setMyCommands", {"commands": json.dumps(
             [{"command": c, "description": d} for c, d in COMMANDS], ensure_ascii=False)})
-        st["commands_v"] = 1
+        st["commands_v"] = 2
     # BOT_LOOP=1 ставит run.sh: процесс сам держит 10-минутный цикл и отвечает на команды.
     loop = os.environ.get("BOT_LOOP") == "1"
     deadline = time.time() + (CYCLE_SECONDS if loop else 60)
