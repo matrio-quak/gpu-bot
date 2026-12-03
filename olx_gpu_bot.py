@@ -451,6 +451,7 @@ def run_cycle(st):
             if o.get("id"):
                 all_offers[str(o["id"])] = o
         time.sleep(1.0)
+        poll_commands(st, 0)  # отвечаем на команды, не дожидаясь конца проверки
 
     st["last_check"] = time.time()
     if ok_requests == 0:
