@@ -359,12 +359,14 @@ REPORT_HOUR = int(os.environ.get("REPORT_HOUR", "21"))        # ежедневн
 
 DEFAULTS = {
     "budget": MAX_PRICE,
+    "min_price": 0,    # минимальная цена карты, грн
     "city": CITY,
     "discount": MIN_DISCOUNT,
     "profit": MIN_PROFIT,
     "paused": False,
     "iphone": True,    # искать айфоны
     "i_budget": 15000, # макс. цена айфона, грн
+    "i_min": 0,        # мин. цена айфона, грн
     "de": True,        # искать в Германии
     "de_ship": 20,     # доставка Германия -> Украина, €
     "de_fee": 0,       # оплата знакомому за одну вещь, €
@@ -618,6 +620,7 @@ def run_cycle(st):
     stats["offers"] += len(all_offers)
 
     budget = cfg(st, "budget")
+    min_price = cfg(st, "min_price")
     city = cfg(st, "city")
     min_discount = cfg(st, "discount")
     min_profit = cfg(st, "profit")
@@ -656,7 +659,7 @@ def run_cycle(st):
         kyiv = is_kyiv(o)
         if city == "kyiv" and not kyiv:
             continue
-        if price > budget or model not in medians:
+        if price > budget or price < min_price or model not in medians:
             continue
         age = age_days(o)
         if age is not None and age > MAX_AGE_DAYS:  # месяцами не продаётся — цена не выгодная
@@ -732,13 +735,13 @@ HELP = (
     "/check — проверить OLX прямо сейчас\n"
     "/pause — приостановить поиск\n"
     "/resume — возобновить поиск\n"
-    "/budget 6000 — максимальная цена карты\n"
+    "/budget 5000-12000 — диапазон цен карты (или /budget 8000 — только максимум)\n"
     "/city kyiv или /city all — только Киев или вся Украина\n"
     "/discount 15 — на сколько % дешевле рынка\n"
     "/profit 700 — минимальная прибыль, грн\n\n"
     "📱 <b>Айфоны</b>\n"
     "/iphone on или /iphone off — включить/выключить\n"
-    "/ibudget 15000 — максимальная цена айфона\n"
+    "/ibudget 8000-20000 — диапазон цен айфона (или /ibudget 15000)\n"
     "/iprices — рыночные цены по моделям и памяти\n\n"
     "🇩🇪 <b>Германия (Нюрнберг)</b>\n"
     "/de on или /de off — включить/выключить\n"
@@ -755,7 +758,7 @@ COMMANDS = [
     ("check", "Проверить OLX сейчас"),
     ("pause", "Пауза"),
     ("resume", "Возобновить"),
-    ("budget", "Макс. цена: /budget 6000"),
+    ("budget", "Цены: /budget 5000-12000"),
     ("city", "Город: /city kyiv или all"),
     ("discount", "Скидка от рынка, %"),
     ("profit", "Мин. прибыль, грн"),
@@ -778,9 +781,9 @@ def status_text(st):
         f"Последняя проверка OLX: {last_s}\n\n"
         f"<b>Сегодня:</b> проверок {s['checks']}, просмотрено объявлений {s['offers']}, "
         f"отправлено сделок {s['deals']}" + (f", ошибок OLX {s['errors']}" if s.get("errors") else "") + "\n\n"
-        f"<b>Настройки:</b> до {money(cfg(st, 'budget'))} грн · {city} · "
+        f"<b>Настройки:</b> {price_range(st, 'min_price', 'budget')} · {city} · "
         f"дешевле рынка на {cfg(st, 'discount'):g}%+ · прибыль от {money(cfg(st, 'profit'))} грн\n"
-        f"<b>Айфоны:</b> " + (f"до {money(cfg(st, 'i_budget'))} грн" if cfg(st, "iphone") else "выключены") + "\n"
+        f"<b>Айфоны:</b> " + (price_range(st, "i_min", "i_budget") if cfg(st, "iphone") else "выключены") + "\n"
         f"<b>Германия:</b> " + ("включена" if cfg(st, "de") else "выключена") +
         f" · доставка {cfg(st, 'de_ship'):g} € · знакомому {cfg(st, 'de_fee'):g} € · "
         f"прибыль от {money(cfg(st, 'de_profit'))} грн · помощников: {len(st.get('friends', {}))}"
@@ -806,6 +809,24 @@ def set_number(st, key, arg, lo, hi, label):
     return f"✅ {label}: {money(v) if key != 'discount' else f'{v:g}%'}"
 
 
+def price_range(st, kmin, kmax):
+    lo, hi = cfg(st, kmin), cfg(st, kmax)
+    return f"{money(lo)}–{money(hi)} грн" if lo else f"до {money(hi)} грн"
+
+
+def set_range(st, kmin, kmax, arg, what):
+    """«/budget 5000-12000», «/budget 5000 12000», «/budget от 5000 до 12000» или «/budget 12000»."""
+    nums = [int(x) for x in re.findall(r"\d+", arg.replace(" 000", "000"))]
+    if not nums:
+        return f"Напиши диапазон, например: /{'budget' if kmax == 'budget' else 'ibudget'} 5000-12000"
+    lo, hi = (0, nums[0]) if len(nums) == 1 else (min(nums[:2]), max(nums[:2]))
+    if hi < 500 or hi > 200000:
+        return "Максимум должен быть от 500 до 200 000 грн."
+    st["settings"][kmin] = lo
+    st["settings"][kmax] = hi
+    return f"✅ Цены {what}: {price_range(st, kmin, kmax)}"
+
+
 def handle_command(st, text):
     st.setdefault("settings", {})
     parts = text.strip().split(maxsplit=1)
@@ -828,7 +849,7 @@ def handle_command(st, text):
         st["force_check"] = True
         return "🔎 Проверяю OLX, это займёт 1–2 минуты..."
     if cmd == "budget":
-        return set_number(st, "budget", arg, 1000, 100000, "Максимальная цена")
+        return set_range(st, "min_price", "budget", arg, "видеокарт")
     if cmd == "discount":
         return set_number(st, "discount", arg, 5, 60, "Дешевле рынка минимум на")
     if cmd == "profit":
@@ -859,7 +880,7 @@ def handle_command(st, text):
             return "📱 Поиск айфонов выключен."
         return "Напиши /iphone on или /iphone off"
     if cmd == "ibudget":
-        return set_number(st, "i_budget", arg, 2000, 100000, "Максимальная цена айфона")
+        return set_range(st, "i_min", "i_budget", arg, "айфонов")
     if cmd == "iprices":
         return iphones.prices_text(sys.modules[__name__], st) if iphones else "Модуль айфонов не найден."
     if cmd == "deprices":
