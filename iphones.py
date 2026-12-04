@@ -222,6 +222,7 @@ def format_deal(bot, d):
 def run(bot, st):
     cfg = bot.cfg
     budget = cfg(st, "i_budget")
+    min_price = cfg(st, "i_min")
     city = cfg(st, "city")
     min_discount, min_profit = cfg(st, "discount"), cfg(st, "profit")
     market = st.setdefault("iphone_market", {})
@@ -259,7 +260,7 @@ def run(bot, st):
         kyiv = bot.is_kyiv(o)
         if city == "kyiv" and not kyiv:
             continue
-        if price > budget:
+        if price > budget or price < min_price:
             continue
         age = bot.age_days(o)
         if age is not None and age > bot.MAX_AGE_DAYS:
