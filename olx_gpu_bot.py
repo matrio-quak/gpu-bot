@@ -25,6 +25,10 @@ try:
     import iphones  # айфоны на OLX
 except Exception:  # noqa
     iphones = None
+try:
+    import more  # ноутбуки и оперативная память
+except Exception:  # noqa
+    more = None
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -367,6 +371,13 @@ DEFAULTS = {
     "iphone": True,    # искать айфоны
     "i_budget": 15000, # макс. цена айфона, грн
     "i_min": 0,        # мин. цена айфона, грн
+    "laptop": True,    # искать ноутбуки
+    "l_min": 15000,    # ноутбуки: мин. цена, грн
+    "l_max": 45000,    # ноутбуки: макс. цена, грн
+    "l_discount": 20,  # ноутбуки: на сколько % дешевле рынка (разброс цен больше)
+    "ram": True,       # искать оперативную память DDR4/DDR5
+    "r_min": 0,        # память: мин. цена, грн
+    "r_max": 30000,    # память: макс. цена, грн
     "de": True,        # искать в Германии
     "de_ship": 20,     # доставка Германия -> Украина, €
     "de_fee": 0,       # оплата знакомому за одну вещь, €
@@ -715,6 +726,12 @@ def run_cycle(st):
             sent += iphones.run(sys.modules[__name__], st) or 0
         except Exception as e:  # noqa
             log("Ошибка модуля айфонов:", e)
+    for kind in ("laptop", "ram"):
+        if more and cfg(st, kind):
+            try:
+                sent += more.run(sys.modules[__name__], st, kind) or 0
+            except Exception as e:  # noqa
+                log(f"Ошибка модуля {kind}:", e)
     stats["deals"] += sent
     if germany and cfg(st, "de"):
         try:
@@ -743,6 +760,15 @@ HELP = (
     "/iphone on или /iphone off — включить/выключить\n"
     "/ibudget 8000-20000 — диапазон цен айфона (или /ibudget 15000)\n"
     "/iprices — рыночные цены по моделям и памяти\n\n"
+    "💻 <b>Ноутбуки</b>\n"
+    "/laptop on или /laptop off\n"
+    "/lbudget 15000-45000 — диапазон цен\n"
+    "/ldiscount 20 — на сколько % дешевле рынка\n"
+    "/lprices — рыночные цены\n\n"
+    "🧠 <b>Оперативная память DDR4/DDR5</b>\n"
+    "/ram on или /ram off\n"
+    "/rbudget 2000-30000 — диапазон цен\n"
+    "/rprices — рыночные цены\n\n"
     "🇩🇪 <b>Германия (Нюрнберг)</b>\n"
     "/de on или /de off — включить/выключить\n"
     "/deprices — цены на OLX для товаров из Германии\n"
@@ -764,6 +790,12 @@ COMMANDS = [
     ("profit", "Мин. прибыль, грн"),
     ("iphone", "Айфоны: /iphone on или off"),
     ("iprices", "Цены на айфоны"),
+    ("laptop", "Ноутбуки: /laptop on или off"),
+    ("lbudget", "Цены ноутбуков: /lbudget 15000-45000"),
+    ("lprices", "Цены на ноутбуки"),
+    ("ram", "Память: /ram on или off"),
+    ("rbudget", "Цены памяти: /rbudget 2000-30000"),
+    ("rprices", "Цены на память"),
     ("de", "Германия: /de on или off"),
     ("deprices", "Цены для Германии"),
     ("help", "Помощь"),
@@ -784,6 +816,9 @@ def status_text(st):
         f"<b>Настройки:</b> {price_range(st, 'min_price', 'budget')} · {city} · "
         f"дешевле рынка на {cfg(st, 'discount'):g}%+ · прибыль от {money(cfg(st, 'profit'))} грн\n"
         f"<b>Айфоны:</b> " + (price_range(st, "i_min", "i_budget") if cfg(st, "iphone") else "выключены") + "\n"
+        f"<b>Ноутбуки:</b> " + (f"{price_range(st, 'l_min', 'l_max')}, дешевле рынка на {cfg(st, 'l_discount'):g}%+"
+                                if cfg(st, "laptop") else "выключены") + "\n"
+        f"<b>Память:</b> " + (price_range(st, "r_min", "r_max") if cfg(st, "ram") else "выключена") + "\n"
         f"<b>Германия:</b> " + ("включена" if cfg(st, "de") else "выключена") +
         f" · доставка {cfg(st, 'de_ship'):g} € · знакомому {cfg(st, 'de_fee'):g} € · "
         f"прибыль от {money(cfg(st, 'de_profit'))} грн · помощников: {len(st.get('friends', {}))}"
@@ -814,11 +849,11 @@ def price_range(st, kmin, kmax):
     return f"{money(lo)}–{money(hi)} грн" if lo else f"до {money(hi)} грн"
 
 
-def set_range(st, kmin, kmax, arg, what):
+def set_range(st, kmin, kmax, arg, what, cmd="budget"):
     """«/budget 5000-12000», «/budget 5000 12000», «/budget от 5000 до 12000» или «/budget 12000»."""
     nums = [int(x) for x in re.findall(r"\d+", arg.replace(" 000", "000"))]
     if not nums:
-        return f"Напиши диапазон, например: /{'budget' if kmax == 'budget' else 'ibudget'} 5000-12000"
+        return f"Напиши диапазон, например: /{cmd} 5000-12000"
     lo, hi = (0, nums[0]) if len(nums) == 1 else (min(nums[:2]), max(nums[:2]))
     if hi < 500 or hi > 200000:
         return "Максимум должен быть от 500 до 200 000 грн."
@@ -880,9 +915,28 @@ def handle_command(st, text):
             return "📱 Поиск айфонов выключен."
         return "Напиши /iphone on или /iphone off"
     if cmd == "ibudget":
-        return set_range(st, "i_min", "i_budget", arg, "айфонов")
+        return set_range(st, "i_min", "i_budget", arg, "айфонов", "ibudget")
     if cmd == "iprices":
         return iphones.prices_text(sys.modules[__name__], st) if iphones else "Модуль айфонов не найден."
+    if cmd in ("laptop", "ram"):
+        name = "ноутбуков" if cmd == "laptop" else "памяти"
+        if arg.lower() in ("on", "вкл", "1"):
+            st["settings"][cmd] = True
+            return f"✅ Поиск {name} включён."
+        if arg.lower() in ("off", "выкл", "0"):
+            st["settings"][cmd] = False
+            return f"Поиск {name} выключен."
+        return f"Напиши /{cmd} on или /{cmd} off"
+    if cmd == "lbudget":
+        return set_range(st, "l_min", "l_max", arg, "ноутбуков", "lbudget")
+    if cmd == "rbudget":
+        return set_range(st, "r_min", "r_max", arg, "памяти", "rbudget")
+    if cmd == "ldiscount":
+        return set_number(st, "l_discount", arg, 5, 60, "Ноутбуки: дешевле рынка минимум на, %")
+    if cmd in ("lprices", "rprices"):
+        if not more:
+            return "Модуль ноутбуков/памяти не найден."
+        return more.prices_text(sys.modules[__name__], st, "laptop" if cmd == "lprices" else "ram")
     if cmd == "deprices":
         return germany.prices_text(sys.modules[__name__], st) if germany else "Модуль Германии не найден."
     if cmd == "deship":
@@ -951,10 +1005,10 @@ def maybe_daily_report(st):
 
 def main():
     st = load_state()
-    if st.get("commands_v") != 3 and TG_TOKEN:
+    if st.get("commands_v") != 4 and TG_TOKEN:
         tg_api("setMyCommands", {"commands": json.dumps(
             [{"command": c, "description": d} for c, d in COMMANDS], ensure_ascii=False)})
-        st["commands_v"] = 3
+        st["commands_v"] = 4
     # BOT_LOOP=1 ставит run.sh: процесс сам держит 10-минутный цикл и отвечает на команды.
     loop = os.environ.get("BOT_LOOP") == "1"
     deadline = time.time() + (CYCLE_SECONDS if loop else 60)
