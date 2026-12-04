@@ -9,7 +9,7 @@ import statistics
 import time
 
 FAMILIES = ["iphone 11", "iphone 12", "iphone 13", "iphone 14", "iphone 15"]
-PAGES = 2
+PAGES = 3
 DEFAULT_BUDGET = 15000
 
 MODEL_RE = re.compile(
@@ -23,19 +23,42 @@ VARIANT = {
     "max": "Pro Max", "макс": "Pro Max",
 }
 MULTI_RE = re.compile(r"(?<![\d.])(1[1-6]|[78]|x[rs]?)\s*(/|,|\|)\s*(1[1-6]|[78]|x[rs]?)(?![\d.])", re.IGNORECASE)
-STORAGE_RE = re.compile(r"(?<!\d)(64|128|256|512)\s*(gb|гб|g\b)", re.IGNORECASE)
+STORAGE_RE = re.compile(r"(?<!\d)(64|128|256|512)\s*(gb|гб|g\b)|(?<!\d)(1)\s*(tb|тб)\b", re.IGNORECASE)
+STORAGE_BARE = re.compile(r"(?<![\d.,$])(64|128|256|512)(?![\d.,%$])")
 
-# Сразу выкидываем: блокировки, битые, копии, запчасти, «куплю/обмен»
-BAD = re.compile(
+# Сразу выкидываем: блокировки, битые, копии, запчасти.
+# BAD_RAW ищем в тексте как есть («не працює», «icloud lock»),
+# BAD_NEG — после удаления отрицательных фраз («без тріщин і сколів», «не копія»).
+BAD_RAW = re.compile(
     r"icloud\s*(lock|заблок|залоч|не\s*(вих|вых|знят|снят))|(на|під|под|залочен\w*\s*на)\s*icloud|"
-    r"activation\s*lock|забу(в|л)\w*\s*пароль|\bmdm\b|r-?sim|sim-?lock|залоч|заблокован|"
-    r"(під|под|на)\s*оператор|привязан|прив.язан|"
-    r"(?<!без )(?<!не )(розбит|разбит|тріщин|трещин|\bскол|відкол)|"
+    r"activation\s*lock|забу(в|л)\w*\s*пароль|\bmdm\b|r-?sim|sim-?lock|"
     r"не\s*працю|не\s*работ|не\s*вмика|не\s*включа|"
     r"face\s*-?\s*id\s*(не|відсут|отсут)|без\s*face\s*-?\s*id|не\s*працює\s*face|"
-    r"копія|копия|реплік|реплик|replica|\bcopy\b|китай|"
-    r"запчаст|донор|на\s*деталі|на\s*детали|"
-    r"куплю|скупк|викуп|выкуп|обмін|обмен|оренд|аренд|розстроч|рассроч",
+    r"запчаст|донор|на\s*деталі|на\s*детали",
+    re.IGNORECASE,
+)
+BAD_NEG = re.compile(
+    r"залоч|заблокован|привязан|прив.язан|(під|под)\s*оператор|"
+    r"розбит|разбит|тріщин|трещин|\bскол|відкол|"
+    r"копія|копия|реплік|реплик|replica|\bcopy\b|китай",
+    re.IGNORECASE,
+)
+NEG_PHRASE = re.compile(
+    r"(?<!\w)(без|не|ні|нет|немає|нема|відсутн\w*|отсутств\w*)\s+"
+    r"(?:[\w'’ʼ-]+(?:\s*(?:,|\bі\b|\bи\b|\bта\b|\bй\b)\s*|\s+)){0,3}[\w'’ʼ-]+",
+    re.IGNORECASE,
+)
+
+
+def is_bad(text):
+    if BAD_RAW.search(text):
+        return True
+    return bool(BAD_NEG.search(NEG_PHRASE.sub(" ", text)))
+
+
+# Только по заголовку: «куплю», обмен, рассрочка, кредит — это не продажа телефона
+TITLE_BAD = re.compile(
+    r"куплю|скупк|викуп|выкуп|обмін|обмен|оренд|аренд|розстроч|рассроч|частинами|частями|кредит|trade-?in",
     re.IGNORECASE,
 )
 ACCESSORY = re.compile(r"чохол|чехол|\bскло\b|стекло|плівк|пленк|кабель|зарядк|навушник|наушник|airpods", re.IGNORECASE)
@@ -80,6 +103,9 @@ def storage(o, text):
     if m:
         return int(m.group(1))
     m = STORAGE_RE.search(text)
+    if m:
+        return int(m.group(1)) if m.group(1) else 1024
+    m = STORAGE_BARE.search(o.get("title") or "")  # «iPhone 13 Pro Max 128»
     return int(m.group(1)) if m else None
 
 
@@ -117,11 +143,11 @@ def fetch_family(bot, query):
 
 def median_for(st, key):
     vals = sorted(st.get("iphone_market", {}).get(key, {}).values())
-    if len(vals) < 6:
+    if len(vals) < 8:
         return None
     mid = statistics.median(vals)
     core = [v for v in vals if mid * 0.6 <= v <= mid * 1.5]
-    return statistics.median(core) if len(core) >= 5 else None
+    return statistics.median(core) if len(core) >= 6 else None
 
 
 def seller_message(bot, d):
@@ -210,14 +236,16 @@ def run(bot, st):
             desc = bot.clean_text(o.get("description"))
             text = title + " " + desc
             model = classify(title)
-            if not model or BAD.search(text) or NONORIG.search(text):
+            if not model or TITLE_BAD.search(title) or is_bad(text) or NONORIG.search(text):
                 continue
             gb = storage(o, text)
             price = bot.get_price(o)
             if not gb or not price or price < 2000:
                 continue
             key = f"{model}|{gb}"
-            market.setdefault(key, {})[oid] = price
+            mage = bot.age_days(o)
+            if param(o, "state") != "new" and (mage is None or mage <= 60):  # рынок по свежим б/у
+                market.setdefault(key, {})[oid] = price
             if len(market[key]) > 150:
                 market[key] = dict(list(market[key].items())[-150:])
             cands.append((oid, o, model, gb, price, text))
