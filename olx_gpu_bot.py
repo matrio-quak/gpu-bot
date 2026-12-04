@@ -142,6 +142,54 @@ NO_GUARANTEE = re.compile(
     re.IGNORECASE,
 )
 
+# Что бот вычитывает из описания: плюсы и тревожные признаки
+NOT_ = r"(?<!не )(?<!без )"
+DESC_PROS = [
+    (re.compile(r"(дам|даю|є|есть)\s*час\w*\s*на\s*(перевір|провер|тест)|можна\s*перевір|можно\s*провер|"
+                r"тест\w*\s*при\s*(отрим|зустр|получ|встреч)|покаж\w*\s*(роботу|работу)|показати\s*роботу|"
+                r"перевір\w*\s*при\s*(отрим|зустр)|провер\w*\s*при\s*(получ|встреч)", re.I),
+     "✅ Даёт проверить карту перед покупкой"),
+    (re.compile(r"післяплат|наложен|накладен\w*\s*плат|olx\s*доставк|олх\s*доставк", re.I),
+     "✅ Можно наложенным платежом / OLX Доставкой"),
+    (re.compile(NOT_ + r"(обслуж|замін\w*\s*термо|замен\w*\s*термо|нов\w*\s*термо|фазов|ptm\s*7950|7950)", re.I),
+     "✅ Обслужена (новая термопаста/прокладки)"),
+    (re.compile(r"коробк|\bчек\b|чеком|гарантійн|гарантийн", re.I),
+     "✅ Есть коробка/чек"),
+]
+DESC_CONS = [
+    (re.compile(r"передоплат|предоплат|тільки\s*на\s*карт|только\s*на\s*карт|оплата\s*наперед", re.I),
+     "🚩 Хочет предоплату — НЕ соглашайся, только наложенный платёж или встреча"),
+    (re.compile(r"відео\s*не\s*(запис|знім)|видео\s*не\s*(запис|сним)|без\s*відео|без\s*видео|"
+                r"відео\s*не\s*(роблю|надсил)|видео\s*не\s*(делаю|присыл)", re.I),
+     "⚠️ Не хочет видео — проси видеозвонок; откажет — не бери"),
+    (re.compile(NOT_ + r"(ремонт|паял|перепаю|перепай|реболл|reball|прогрів|прогрев)", re.I),
+     "⚠️ В описании упоминается ремонт/пайка"),
+    (re.compile(r"без\s*торг|торг\s*не\s*(доречн|уместен)|торгу\s*не\s*буде|не\s*торгуюсь", re.I),
+     "ℹ️ Без торга — цена окончательная"),
+    (re.compile(r"(ціна|цена)\s*(вказана\s*|указана\s*)?(з|с)\s*доставк", re.I),
+     "ℹ️ Цена уже с доставкой"),
+]
+SEAL = re.compile(r"пломб", re.I)
+OPENED = re.compile(NOT_ + r"(обслуж|замін\w*\s*термо|замен\w*\s*термо|розбир|разбир|чистк|чищен)", re.I)
+TEMP = re.compile(r"(\d{2,3})\s*(°|градус|º)", re.I)
+
+
+def read_description(text):
+    """Плюсы и минусы, которые видно из текста объявления."""
+    pros = [label for rx, label in DESC_PROS if rx.search(text)]
+    cons = [label for rx, label in DESC_CONS if rx.search(text)]
+    if SEAL.search(text) and OPENED.search(text) and not re.search(r"без\s*пломб|пломб\w*\s*(нема|нет|знят|снят|зірван|сорван)", text, re.I):
+        cons.insert(0, "⚠️ Пишет «на пломбе», но и что карту обслуживали/разбирали — одно из двух неправда, уточни")
+    temps = [int(t) for t, _ in TEMP.findall(text) if 30 <= int(t) <= 110]
+    if temps:
+        t = max(temps)
+        if t > 85:
+            cons.append(f"🌡 В описании до {t}°C — горячо, нужна чистка/термопаста")
+        else:
+            pros.append(f"🌡 Температура по описанию до {t}°C")
+    return pros, cons
+
+
 # ---------------------------------------------------------------- утилиты
 
 
@@ -361,6 +409,11 @@ def format_deal(d):
             extra.append(f"объявлений: {s['ads']}")
         lines.append(f"👤 {who}" + (" — " + ", ".join(extra) if extra else ""))
     lines.append(f"📝 {esc(d['title'])}")
+    pros, cons = read_description(d.get("text", ""))
+    if pros or cons:
+        lines.append("")
+        lines.append("🔎 <b>Из описания:</b>")
+        lines.extend(cons + pros)
     if warn:
         lines.append("")
         lines.extend(warn)
@@ -550,6 +603,7 @@ def run_cycle(st):
             "business": bool(o.get("business")),
             "guarantee": bool(GUARANTEE.search(text)) and not NO_GUARANTEE.search(text),
             "age": age,
+            "text": text,
         })
 
     # сначала объявления с гарантией/проверкой, внутри — по прибыли
