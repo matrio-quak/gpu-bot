@@ -70,6 +70,9 @@ GB4 = r"(?<!\d)4\s*(gb|гб|g)\b"
 
 # key, название, поисковый запрос, обязательный regex, исключающий regex
 MODELS = [
+    ("gtx1050ti", "GTX 1050 Ti", "gtx 1050 ti", n(1050) + TI, None),
+    ("gtx1650", "GTX 1650", "gtx 1650", n(1650), n(1650) + SUPER),
+    ("gtx1650s", "GTX 1650 Super", "gtx 1650 super", n(1650) + SUPER, None),
     ("gtx1070", "GTX 1070", "gtx 1070", n(1070), n(1070) + TI),
     ("gtx1070ti", "GTX 1070 Ti", "gtx 1070 ti", n(1070) + TI, None),
     ("gtx1080", "GTX 1080", "gtx 1080", n(1080), n(1080) + TI),
@@ -82,12 +85,17 @@ MODELS = [
     ("rtx2070", "RTX 2070", "rtx 2070", n(2070), n(2070) + SUPER),
     ("rtx2070s", "RTX 2070 Super", "rtx 2070 super", n(2070) + SUPER, None),
     ("rtx2080", "RTX 2080", "rtx 2080", n(2080), n(2080) + rf"({TI}|{SUPER})"),
+    ("rtx2080s", "RTX 2080 Super", "rtx 2080 super", n(2080) + SUPER, None),
+    ("rtx2080ti", "RTX 2080 Ti", "rtx 2080 ti", n(2080) + TI, None),
     ("rtx3050", "RTX 3050", "rtx 3050", n(3050), None),
     ("rtx3060", "RTX 3060 12GB", "rtx 3060", n(3060), n(3060) + TI + "|" + GB8),
     ("rtx3060_8", "RTX 3060 8GB", "rtx 3060 8gb", n(3060) + r".*" + GB8, n(3060) + TI),
     ("rtx3060ti", "RTX 3060 Ti", "rtx 3060 ti", n(3060) + TI, None),
     ("rtx3070", "RTX 3070", "rtx 3070", n(3070), n(3070) + TI),
+    ("rtx3070ti", "RTX 3070 Ti", "rtx 3070 ti", n(3070) + TI, None),
+    ("rtx3080", "RTX 3080", "rtx 3080", n(3080), n(3080) + TI),
     ("rtx4060", "RTX 4060", "rtx 4060", n(4060), n(4060) + TI),
+    ("rtx4060ti", "RTX 4060 Ti", "rtx 4060 ti", n(4060) + TI, None),
     ("rx580", "RX 580 8GB", "rx 580 8gb", r"rx\s*-?\s*580", GB4),
     ("rx5600xt", "RX 5600 XT", "rx 5600 xt", n(5600) + XT, None),
     ("rx5700xt", "RX 5700 XT", "rx 5700 xt", n(5700) + XT, None),
@@ -95,6 +103,7 @@ MODELS = [
     ("rx6600xt", "RX 6600 XT", "rx 6600 xt", n(6600) + XT, None),
     ("rx6650xt", "RX 6650 XT", "rx 6650 xt", n(6650) + XT, None),
     ("rx6700xt", "RX 6700 XT", "rx 6700 xt", n(6700) + XT, None),
+    ("rx6800", "RX 6800", "rx 6800", n(6800), n(6800) + XT),
 ]
 
 # В описании ищем только однозначные признаки поломки: фразы вроде
@@ -102,17 +111,27 @@ MODELS = [
 DESC_JUNK = re.compile(
     r"на\s*запчаст|донор|під\s*ремонт|под\s*ремонт|нерабоч|неробоч|"
     r"тільки\s*коробк|лише\s*коробк|только\s*коробк|"
-    r"бракован|(?<!без )дефект|(?<!без )нюанс|глюч|"
-    r"(бува|быва|виника|возника|появ|з.являю)\w*\s*(графічні\s*|графические\s*)?артефакт|(є|есть)\s*артефакт|"
-    r"відвал|отвал|не\s*робоч|не\s*рабоч|не\s*працю(є|ет)|не\s*работает|не\s*стартує|не\s*запуска",
+    r"не\s*робоч|не\s*рабоч|не\s*працю(є|ет)|не\s*работает|не\s*стартує|не\s*запуска",
     re.IGNORECASE,
 )
+# Дефекты, которые ищем ПОСЛЕ удаления отрицаний («без артефактів», «не глючить»,
+# «без відвалів і перегріву» — это хорошие слова, а не поломка)
+DESC_NEG = re.compile(r"бракован|дефект|нюанс|глюч|артефакт|відвал|отвал|перегріва|перегрева", re.IGNORECASE)
+NEG_PHRASE = re.compile(
+    r"(?<!\w)(без|не|ні|нет|немає|нема|відсутн\w*|отсутств\w*)\s+"
+    r"(?:[\w'’ʼ-]+(?:\s*(?:,|\bі\b|\bи\b|\bта\b|\bй\b)\s*|\s+)){0,3}[\w'’ʼ-]+",
+    re.IGNORECASE,
+)
+
+
+def has_defect(text):
+    return bool(DESC_NEG.search(NEG_PHRASE.sub(" ", text)))
 
 # Заголовки, которые точно не нужны (ПК, ноутбуки, сломанные, "куплю" и т.п.)
 JUNK = re.compile(
     r"не\s*(працю|работ|роб)|нерабоч|неробоч|на\s*запчаст|запчастин|донор|"
     r"під\s*ремонт|под\s*ремонт|потребує\s*ремонт|требует\s*ремонт|"
-    r"артефакт|відвал|отвал|не\s*стартує|не\s*запуска|"
+    r"не\s*стартує|не\s*запуска|"
     r"\bкуплю\b|\bскупк|\bвикуп|\bвыкуп|оренд|аренд|розстроч|рассроч|"
     r"ноутбук|laptop|моноблок|системн|\bпк\b|\bpc\b|комп.?ютер|компьютер|збірк|сборк|"
     r"(?<![a-z])i[3579][\s-]|ryzen|intel|xeon|core\s*i\d|\bssd\b|\bhdd\b|\bram\b|\bозу\b|\bddr[345]\b|"
@@ -120,6 +139,13 @@ JUNK = re.compile(
     r"адаптер|кабель|кронштейн|підставк|подставк|блок\s*(живлення|питания)|корпус|"
     r"тільки\s*коробк|лише\s*коробк|только\s*коробк|коробка\s*від|коробка\s*от|"
     r"бекплейт|backplate|райзер|riser|"
+    # майнинговые карты без видеовыходов, ноутбучные чипы, запчасти охлаждения
+    r"p10[2-6]|cmp\s*\d|\d0\s*hx\b|mining\s*edition|ферм|кожух|водоблок|охолодж|охлажд|охложд|"
+    r"мікросхем|микросхем|відеочіп|видеочип|\bчип\b|pld\d|t12\d{4}|"
+    r"\d{4}\s*m\b|mobile|мобільн|мобильн|gn20|n18e|"
+    r"не\s*(працезд|робоч|рабоч|исправ|справн)|неисправ|несправн|непрацезд|"
+    # несколько карт в одном объявлении / оптовики
+    r"\bопт\b|асортимент|ассортимент|в\s*наявності\s*\d|в\s*наличии\s*\d|\d+\s*шт\b|відеокарти\b|видеокарты\b|"
     r"обмін\s*на|обмен\s*на",
     re.IGNORECASE,
 )
@@ -267,6 +293,9 @@ def city_name(offer):
     return f"{c}, {d}" if d else c
 
 
+GPU_NUMS = re.compile(r"(?<!\d)(1050|1060|1070|1080|1650|1660|2060|2070|2080|3050|3060|3070|3080|3090|"
+                      r"4060|4070|4080|4090|470|480|570|580|590|5500|5600|5700|6500|6600|6650|6700|"
+                      r"6750|6800|6900|7600|7700|7800|7900)(?!\d)")
 COMPARE = re.compile(r"\b(як|как|аналог\w*|рівн\w*|уровн\w*|vs|замість|вместо|краще|лучше|не\s*гірше|не\s*хуже)\b.*$",
                      re.IGNORECASE)
 
@@ -280,6 +309,8 @@ def classify(offer):
     title = (offer.get("title") or "").lower()
     title = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title)  # текст в скобках — обычно сравнение
     title = COMPARE.sub(" ", title)
+    if len(set(GPU_NUMS.findall(title))) > 1:
+        return None  # в заголовке несколько разных карт
     best = None
     for key, _name, _q, need, excl in MODELS:
         m = re.search(need, title, re.IGNORECASE)
@@ -479,6 +510,13 @@ def age_days(offer):
         return None
 
 
+def get_state_key(offer):
+    for p in offer.get("params") or []:
+        if p.get("key") == "state":
+            return (p.get("value") or {}).get("key") or ""
+    return ""
+
+
 def get_state_label(offer):
     for p in offer.get("params") or []:
         if p.get("key") == "state":
@@ -506,19 +544,20 @@ def compute_medians(st):
     medians = {}
     for model, prices in st["market"].items():
         vals = sorted(prices.values())
-        if len(vals) >= 6:
+        if len(vals) >= 8:  # меньше 8 объявлений — цена ненадёжная
             # убираем выбросы: опт/наборы (слишком дорого) и разводы/запчасти (слишком дёшево)
             mid = statistics.median(vals)
             core = [v for v in vals if mid * 0.5 <= v <= mid * 1.6]
-            if len(core) >= 5:
+            if len(core) >= 6:
                 medians[model] = statistics.median(core)
     return medians
 
 
 def run_cycle(st):
-    if st.get("v") != 2:  # старая статистика была засорена ПК и аксессуарами
+    if st.get("v") != 3:  # пересчёт рынка: только б/у, без майнинговых карт и запчастей
         st["market"] = {}
-        st["v"] = 2
+        st["iphone_market"] = {}
+        st["v"] = 3
     stats = today_stats(st)
     all_offers = {}
     ok_requests = 0
@@ -562,12 +601,15 @@ def run_cycle(st):
         title = o.get("title") or ""
         desc = clean_text(o.get("description"))
         text = title + " " + desc
-        if JUNK.search(title) or DESC_JUNK.search(desc):
+        if JUNK.search(title) or DESC_JUNK.search(desc) or has_defect(text):
             continue
         price = get_price(o)
         if not price or price < 500:
             continue
-        st["market"].setdefault(model, {})[oid] = price
+        mage = age_days(o)
+        # рынок считаем по свежим б/у: новые из магазинов дороже, а висящие месяцами — завышены
+        if get_state_key(o) != "new" and (mage is None or mage <= 60):
+            st["market"].setdefault(model, {})[oid] = price
         candidates.append((oid, o, model, price, text))
 
     # 2) медиана по каждой модели
