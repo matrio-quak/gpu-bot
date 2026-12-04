@@ -34,26 +34,21 @@ BAD_RAW = re.compile(
     r"activation\s*lock|забу(в|л)\w*\s*пароль|\bmdm\b|r-?sim|sim-?lock|"
     r"не\s*працю|не\s*работ|не\s*вмика|не\s*включа|"
     r"face\s*-?\s*id\s*(не|відсут|отсут)|без\s*face\s*-?\s*id|не\s*працює\s*face|"
-    r"запчаст|донор|на\s*деталі|на\s*детали",
+    r"(на|для|під|под)\s*(запчаст|з/ч)|на\s*деталі|на\s*детали",
     re.IGNORECASE,
 )
 BAD_NEG = re.compile(
-    r"залоч|заблокован|привязан|прив.язан|(під|под)\s*оператор|"
+    r"залоч|заблокован|донор|(прив.?язан\w*|привязан\w*)\s*(до|к|на)?\s*(оператор|icloud|акаунт|аккаунт|apple\s*id)|"
+    r"(під|под)\s*оператор|"
     r"розбит|разбит|тріщин|трещин|\bскол|відкол|"
     r"копія|копия|реплік|реплик|replica|\bcopy\b|китай",
     re.IGNORECASE,
 )
-NEG_PHRASE = re.compile(
-    r"(?<!\w)(без|не|ні|нет|немає|нема|відсутн\w*|отсутств\w*)\s+"
-    r"(?:[\w'’ʼ-]+(?:\s*(?:,|\bі\b|\bи\b|\bта\b|\bй\b)\s*|\s+)){0,3}[\w'’ʼ-]+",
-    re.IGNORECASE,
-)
-
-
-def is_bad(text):
+def is_bad(text, strip=None):
+    """strip — функция удаления отрицаний из основного бота (strip_negations)."""
     if BAD_RAW.search(text):
         return True
-    return bool(BAD_NEG.search(NEG_PHRASE.sub(" ", text)))
+    return bool(BAD_NEG.search(strip(text) if strip else text))
 
 
 # Только по заголовку: «куплю», обмен, рассрочка, кредит — это не продажа телефона
@@ -204,6 +199,11 @@ def format_deal(bot, d):
             extra.append(f"объявлений: {s['ads']}")
         lines.append(f"👤 {esc(s.get('name') or 'продавец')}" + (" — " + ", ".join(extra) if extra else ""))
     lines.append(f"📝 {esc(d['title'])}")
+    # из описания берём только общие признаки: предоплата, отказ от видео, без торга
+    cons = [c for c in bot.read_description(d.get("text", ""))[1]
+            if c.startswith(("🚩", "⚠️ Не хочет видео", "ℹ️"))]
+    if cons:
+        lines += ["", "🔎 <b>Из описания:</b>"] + cons
     if warn:
         lines += [""] + warn
     lines += [
@@ -236,7 +236,7 @@ def run(bot, st):
             desc = bot.clean_text(o.get("description"))
             text = title + " " + desc
             model = classify(title)
-            if not model or TITLE_BAD.search(title) or is_bad(text) or NONORIG.search(text):
+            if not model or TITLE_BAD.search(title) or is_bad(text, bot.strip_negations) or NONORIG.search(text):
                 continue
             gb = storage(o, text)
             price = bot.get_price(o)
@@ -285,11 +285,14 @@ def run(bot, st):
             "refurb": bool(REFURB.search(text)), "replaced": bool(REPLACED.search(text)),
             "repaired": param(o, "serviced") == "repaired",
             "business": bool(o.get("business")),
-            "guarantee": bool(bot.GUARANTEE.search(text)) and not bot.NO_GUARANTEE.search(text),
+            "guarantee": bool(bot.GUARANTEE.search(text)) and not bot.NO_GUARANTEE.search(text)
+                         and not bot.PREPAY.search(text),
+            "prepay": bool(bot.PREPAY.search(text)),
             "age": age,
+            "text": text,
         })
 
-    deals.sort(key=lambda d: (d["guarantee"], d["profit"]), reverse=True)
+    deals.sort(key=lambda d: (not d["prepay"], d["guarantee"], d["profit"]), reverse=True)
     bot.log(f"📱 Найдено выгодных айфонов: {len(deals)}")
     sent = 0
     for d in deals[:5]:
