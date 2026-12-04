@@ -118,14 +118,41 @@ DESC_JUNK = re.compile(
 # «без відвалів і перегріву» — это хорошие слова, а не поломка)
 DESC_NEG = re.compile(r"бракован|дефект|нюанс|глюч|артефакт|відвал|отвал|перегріва|перегрева", re.IGNORECASE)
 NEG_PHRASE = re.compile(
-    r"(?<!\w)(без|не|ні|нет|немає|нема|відсутн\w*|отсутств\w*)\s+"
-    r"(?:[\w'’ʼ-]+(?:\s*(?:,|\bі\b|\bи\b|\bта\b|\bй\b)\s*|\s+)){0,3}[\w'’ʼ-]+",
+    r"(?<!\w)(без|не|ні|ни|нет|немає|нема|жодн\w*|никак\w*|відсутн\w*|отсутств\w*)\s+"
+    r"(?:(?!(?:не|без|ні|ни|нет)\b)[\w'’ʼ-]+(?:\s*(?:,|\b(?:і|и|та|й|чи|или|ни)\b)\s*|\s+)){0,3}"
+    r"(?!(?:не|без|ні|ни|нет)\b)[\w'’ʼ-]+",
     re.IGNORECASE,
 )
+NEG_AFTER = re.compile(r"(?<!\w)(немає|нема|нет|нету|відсутн\w*|отсутству\w*)(?!\w)", re.IGNORECASE)
+CLAUSE_END = re.compile(r"[.;!?]|(?<!\w)(є|есть|але|но|однак|однако|крім|кроме|лише|только|тільки)(?!\w)",
+                        re.IGNORECASE)
+
+
+def strip_negations(text):
+    """Убирает отрицательные фразы: «без тріщин і сколів», «сколів, подряпин немає»,
+    «ни царапин ни трещин нету» — чтобы не принять их за дефект."""
+    out, pos = [], 0
+    for m in NEG_AFTER.finditer(text):
+        seg = text[pos:m.start()]
+        last = None
+        for b in CLAUSE_END.finditer(seg):
+            last = b
+        cut = last.end() if last else 0
+        clause = seg[cut:]
+        parts = clause.split(",")
+        # «скол на рамці, тріщин немає» — отрицается только последняя часть;
+        # «сколів, подряпин, тріщин немає» — весь короткий список
+        if len(parts) > 1 and not all(len(p.split()) <= 2 for p in parts):
+            cut += len(clause) - len(parts[-1])
+        out.append(seg[:cut])
+        out.append(" ")
+        pos = m.end()
+    out.append(text[pos:])
+    return NEG_PHRASE.sub(" ", "".join(out))
 
 
 def has_defect(text):
-    return bool(DESC_NEG.search(NEG_PHRASE.sub(" ", text)))
+    return bool(DESC_NEG.search(strip_negations(text)))
 
 # Заголовки, которые точно не нужны (ПК, ноутбуки, сломанные, "куплю" и т.п.)
 JUNK = re.compile(
@@ -195,6 +222,7 @@ DESC_CONS = [
     (re.compile(r"(ціна|цена)\s*(вказана\s*|указана\s*)?(з|с)\s*доставк", re.I),
      "ℹ️ Цена уже с доставкой"),
 ]
+PREPAY = DESC_CONS[0][0]  # предоплата — почти всегда развод
 SEAL = re.compile(r"пломб", re.I)
 OPENED = re.compile(NOT_ + r"(обслуж|замін\w*\s*термо|замен\w*\s*термо|розбир|разбир|чистк|чищен)", re.I)
 TEMP = re.compile(r"(\d{2,3})\s*(°|градус|º)", re.I)
@@ -454,6 +482,8 @@ def format_deal(d):
         lines.append(f"👤 {who}" + (" — " + ", ".join(extra) if extra else ""))
     lines.append(f"📝 {esc(d['title'])}")
     pros, cons = read_description(d.get("text", ""))
+    if any(p.startswith("✅ Даёт проверить") for p in pros):
+        warn = [w for w in warn if not w.startswith("✅ Продавец пишет про гарантию")]
     if pros or cons:
         lines.append("")
         lines.append("🔎 <b>Из описания:</b>")
@@ -656,13 +686,15 @@ def run_cycle(st):
             "mining": bool(MINING.search(text)) and not NO_MINING.search(text),
             "fake580": model == "rx580" and bool(FAKE_580.search(text)),
             "business": bool(o.get("business")),
-            "guarantee": bool(GUARANTEE.search(text)) and not NO_GUARANTEE.search(text),
+            "guarantee": bool(GUARANTEE.search(text)) and not NO_GUARANTEE.search(text)
+                         and not PREPAY.search(text),
+            "prepay": bool(PREPAY.search(text)),
             "age": age,
             "text": text,
         })
 
-    # сначала объявления с гарантией/проверкой, внутри — по прибыли
-    deals.sort(key=lambda d: (d["guarantee"], d["profit"]), reverse=True)
+    # сначала с гарантией/проверкой, предоплата — в конец, внутри — по прибыли
+    deals.sort(key=lambda d: (not d["prepay"], d["guarantee"], d["profit"]), reverse=True)
     log(f"\nНайдено выгодных: {len(deals)}")
 
     sent = 0
