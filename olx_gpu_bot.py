@@ -267,15 +267,28 @@ def city_name(offer):
     return f"{c}, {d}" if d else c
 
 
+COMPARE = re.compile(r"\b(як|как|аналог\w*|рівн\w*|уровн\w*|vs|замість|вместо|краще|лучше|не\s*гірше|не\s*хуже)\b.*$",
+                     re.IGNORECASE)
+
+
 def classify(offer):
-    """Возвращает key модели или None."""
+    """Возвращает key модели или None.
+
+    Берём модель, названную в заголовке ПЕРВОЙ: сравнения вроде
+    «1080ti (rtx3060 12gb)» или «как RTX 3060» не считаются.
+    """
     title = (offer.get("title") or "").lower()
-    for key, _name, _q, need, excl in reversed(MODELS):
-        if re.search(need, title, re.IGNORECASE) and not (
-            excl and re.search(excl, title, re.IGNORECASE)
-        ):
-            return key
-    return None
+    title = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title)  # текст в скобках — обычно сравнение
+    title = COMPARE.sub(" ", title)
+    best = None
+    for key, _name, _q, need, excl in MODELS:
+        m = re.search(need, title, re.IGNORECASE)
+        if not m or (excl and re.search(excl, title, re.IGNORECASE)):
+            continue
+        rank = (m.start(), -len(m.group(0)))
+        if best is None or rank < best[0]:
+            best = (rank, key)
+    return best[1] if best else None
 
 
 MODEL_NAME = {m[0]: m[1] for m in MODELS}
